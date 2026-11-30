@@ -593,7 +593,7 @@ function handleFingerChalk(offsetX, offsetY, scaleRatio) {
     let indexTip = hands[0].index_finger_tip;
     let thumbTip = hands[0].thumb_tip;
 
-    let x = offsetX + (video.width - indexTip.x) * scaleRatio;
+    let x = offsetX + indexTip.x * scaleRatio;
     let y = offsetY + indexTip.y * scaleRatio;
 
     let pinchDist = dist(indexTip.x, indexTip.y, thumbTip.x, thumbTip.y);
