@@ -1,4 +1,4 @@
-// 야작 앱 - p5.party(방 동기화) + PeerJS(실시간 캠) + 백그라운드 사운드/알림 + 핀치 분필 미션
+// 야작 앱 - 전체 통합본 (p5.party + PeerJS + 공유 박제 + 핀치/마우스 그리기 + 사운드/알림)
 
 let video;
 let handPose;
@@ -23,7 +23,7 @@ let toggleBtn, clearBtn, startBtn, endBtn, backBtn;
 let cx, cy, cw, ch;
 let friends = ["친구 1", "친구 2", "친구 3", "친구 4"];
 
-// --- 움직이는 커스텀 메시지 ---
+// --- 움직이는 커스텀 메시지 & 꼬리 버튼 ---
 let msgDist = 0;
 let customMsg = "오늘 밤샘 파이팅!! 조는 사람 바로 박제함 👀";
 let tailBtns = [];
@@ -39,9 +39,9 @@ let WAIT_TIME = 6000;
 let MISSION_TIME = 20000;
 let RESULT_TIME = 2500;
 let feedbackMsg = "";
-let pinnedPhotos = [];
+let pinnedImageCache = {}; // 공유받은 박제 이미지 캐시
 
-// --- 손가락 핀치 그리기 상태 변수 ---
+// --- 손가락 핀치 & 마우스 그리기 상태 변수 ---
 let path = [];
 let isPinching = false;
 let pinchMissCount = 0;
@@ -75,11 +75,14 @@ async function setup() {
   video.size(640, 480);
   video.hide();
 
-  // PeerJS 초기화 (실시간 웹캠 주고받기)
   initPeer();
 
-  handPose = await ml5.handPose({ flipped: true });
-  handPose.detectStart(video, gotHands);
+  try {
+    handPose = await ml5.handPose({ flipped: true });
+    handPose.detectStart(video, gotHands);
+  } catch (err) {
+    console.log("handPose 로드 에러:", err);
+  }
 
   toggleBtn = createButton("칠판으로 전환");
   toggleBtn.mousePressed(toggleMode);
@@ -121,7 +124,6 @@ function initPeer() {
     me.peerId = id;
   });
 
-  // 다른 친구가 나에게 전화를 걸었을 때 내 영상 보내고 상대 영상 받기
   peer.on("call", (call) => {
     if (video && video.elt && video.elt.srcObject) {
       call.answer(video.elt.srcObject);
@@ -158,7 +160,7 @@ function addRemoteVideo(peerId, stream) {
   if (remoteVideos[peerId]) return;
   let vid = document.createElement("video");
   vid.srcObject = stream;
-  vid.muted = true; // 브라우저 자동재생 차단 방지
+  vid.muted = true;
   vid.playsInline = true;
   vid.play().catch(() => {});
   remoteVideos[peerId] = vid;
@@ -293,7 +295,10 @@ function startSession() {
   if ("Notification" in window && Notification.permission === "default") {
     Notification.requestPermission();
   }
-  if (shared) shared.sessionState = "active";
+  if (shared) {
+    shared.sessionState = "active";
+    shared.pinnedPhotos = [];
+  }
   applyStartSession();
 }
 
@@ -302,7 +307,6 @@ function applyStartSession() {
   sessionStartTime = millis();
   successCount = 0;
   failCount = 0;
-  pinnedPhotos = [];
   mode = "camera";
   toggleBtn.html("칠판으로 전환");
   chalkLayer.clear();
@@ -333,13 +337,15 @@ function applyEndSession() {
 }
 
 function goToLobby() {
-  if (shared) shared.sessionState = "lobby";
+  if (shared) {
+    shared.sessionState = "lobby";
+    shared.pinnedPhotos = [];
+  }
   applyGoToLobby();
 }
 
 function applyGoToLobby() {
   sessionState = "lobby";
-  pinnedPhotos = [];
   resetStroke();
   updateButtonVisibility();
 }
@@ -496,27 +502,22 @@ function resetStroke() {
 }
 
 function captureAndPin() {
-  if (video.width > 0 && video.height > 0) {
-    let snap = video.get();
+  if (video.width > 0 && video.height > 0 && shared) {
+    let snapBuf = createGraphics(160, 120);
+    snapBuf.image(video, 0, 0, 160, 120);
+    let imgData = snapBuf.elt.toDataURL("image/jpeg", 0.55);
+    snapBuf.remove();
 
-    let leftX = (18 + cx) / 2;
-    let rightX = (cx + cw + width - 18) / 2;
-    let spots = [
-      { x: rightX, y: height * 0.38 },
-      { x: leftX, y: height * 0.38 },
-      { x: rightX, y: height * 0.62 },
-      { x: leftX, y: height * 0.62 },
-    ];
-
-    let spot = spots[pinnedPhotos.length % spots.length];
-    pinnedPhotos.push({
-      img: snap,
-      x: spot.x + random(-10, 10),
-      y: spot.y + random(-10, 10),
+    if (!shared.pinnedPhotos) shared.pinnedPhotos = [];
+    shared.pinnedPhotos.push({
+      imgData: imgData,
+      spotIdx: shared.pinnedPhotos.length % 4,
       rot: random(-0.12, 0.12),
     });
 
-    if (pinnedPhotos.length > 4) pinnedPhotos.shift();
+    if (shared.pinnedPhotos.length > 4) {
+      shared.pinnedPhotos.shift();
+    }
   }
 }
 
@@ -714,7 +715,7 @@ function drawMissionBanner() {
     let sub =
       feedbackMsg !== ""
         ? feedbackMsg
-        : "엄지와 검지를 맞대고(핀치) 그려보세요! (떼면 판정)";
+        : "엄지·검지 핀치 또는 마우스 드래그로 그려보세요!";
     text(sub, cx + cw / 2, cy + 53);
   } else if (missionState === "success") {
     fill(30, 150, 80, 230);
@@ -736,10 +737,30 @@ function drawMissionBanner() {
 }
 
 function drawPinnedPhotos() {
-  for (let item of pinnedPhotos) {
+  let list = shared && shared.pinnedPhotos ? shared.pinnedPhotos : [];
+
+  let leftX = (18 + cx) / 2;
+  let rightX = (cx + cw + width - 18) / 2;
+  let spots = [
+    { x: rightX, y: height * 0.38 },
+    { x: leftX, y: height * 0.38 },
+    { x: rightX, y: height * 0.62 },
+    { x: leftX, y: height * 0.62 },
+  ];
+
+  for (let i = 0; i < list.length; i++) {
+    let item = list[i];
+    if (!item.imgData) continue;
+
+    if (!pinnedImageCache[item.imgData]) {
+      pinnedImageCache[item.imgData] = loadImage(item.imgData);
+    }
+    let img = pinnedImageCache[item.imgData];
+    let spot = spots[(item.spotIdx || i) % 4];
+
     push();
-    translate(item.x, item.y);
-    rotate(item.rot);
+    translate(spot.x, spot.y);
+    rotate(item.rot || 0);
 
     rectMode(CENTER);
     fill(245);
@@ -747,8 +768,10 @@ function drawPinnedPhotos() {
     strokeWeight(2);
     rect(0, 0, 136, 126, 4);
 
-    imageMode(CENTER);
-    image(item.img, 0, -10, 120, 90);
+    if (img && img.width > 0) {
+      imageMode(CENTER);
+      image(img, 0, -10, 120, 90);
+    }
 
     noStroke();
     fill(30);
@@ -788,7 +811,6 @@ function drawFriendCorners(isLobby) {
     { x: width - fw - pad, y: height - fh - pad },
   ];
 
-  // 나를 제외한 접속한 친구 목록
   let otherGuests = [];
   if (guests && me) {
     otherGuests = guests.filter((g) => g.peerId && g.peerId !== me.peerId);
@@ -805,7 +827,6 @@ function drawFriendCorners(isLobby) {
     rect(pos.x, pos.y, fw, fh, 8);
 
     if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-      // 친구 실시간 캠 영상 그리기 (비율 유지 cover + 거울 반전)
       push();
       drawingContext.save();
       drawingContext.beginPath();
@@ -824,7 +845,6 @@ function drawFriendCorners(isLobby) {
       drawingContext.restore();
       pop();
 
-      // 영상 아래쪽 이름 라벨
       noStroke();
       fill(0, 0, 0, 150);
       rect(pos.x, pos.y + fh - 26, fw, 26, 0, 0, 8, 8);
@@ -1038,8 +1058,54 @@ function mousePressed() {
     if (dist(mouseX, mouseY, b.x, b.y) <= b.r) {
       tempNotice = "⚡ 친구에게 돌발 미션 발송! (임시 버튼 작동 확인)";
       tempNoticeTimer = millis();
-      break;
+      return;
     }
+  }
+
+  if (
+    missionState === "mission" &&
+    mouseX > cx &&
+    mouseX < cx + cw &&
+    mouseY > cy &&
+    mouseY < cy + ch
+  ) {
+    path = [];
+    missionChalkLayer.clear();
+  }
+}
+
+function mouseDragged() {
+  if (sessionState !== "active") return;
+
+  if (mouseX > cx && mouseX < cx + cw && mouseY > cy && mouseY < cy + ch) {
+    if (missionState === "mission") {
+      drawChalk(
+        missionChalkLayer,
+        pmouseX - cx,
+        pmouseY - cy,
+        mouseX - cx,
+        mouseY - cy,
+      );
+      path.push({ x: mouseX, y: mouseY });
+    } else if (mode === "chalkboard") {
+      drawChalk(
+        chalkLayer,
+        pmouseX - cx,
+        pmouseY - cy,
+        mouseX - cx,
+        mouseY - cy,
+      );
+    }
+  }
+}
+
+function mouseReleased() {
+  if (
+    sessionState === "active" &&
+    missionState === "mission" &&
+    path.length >= 10
+  ) {
+    finishFingerStroke();
   }
 }
 
