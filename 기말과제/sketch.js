@@ -1,4 +1,4 @@
-// 야작 앱 - 대기/진행/종료 + 백그라운드 사운드/알림 + 손가락 핀치 분필 미션
+// 야작 앱 - p5.party(방 동기화) + PeerJS(실시간 캠) + 백그라운드 사운드/알림 + 핀치 분필 미션
 
 let video;
 let handPose;
@@ -26,19 +26,18 @@ let friends = ["친구 1", "친구 2", "친구 3", "친구 4"];
 // --- 움직이는 커스텀 메시지 ---
 let msgDist = 0;
 let customMsg = "오늘 밤샘 파이팅!! 조는 사람 바로 박제함 👀";
-// --- 움직이는 버튼 클릭 감지용 변수 ---
-let tailBtns = []; // 현재 화면에 보이는 꼬리 버튼 위치 목록
+let tailBtns = [];
 let tempNotice = "";
 let tempNoticeTimer = 0;
 
 // --- 미션 & 박제 상태 변수 ---
 let shapes = ["동그라미", "세모", "별"];
 let targetShape = "";
-let missionState = "waiting"; // "waiting" | "mission" | "success" | "fail"
+let missionState = "waiting";
 let stateStartTime = 0;
-let WAIT_TIME = 6000; // 다음 미션까지 대기: 6초
-let MISSION_TIME = 20000; // 미션 제한시간: 20초
-let RESULT_TIME = 2500; // 결과 표시 시간: 2.5초
+let WAIT_TIME = 6000;
+let MISSION_TIME = 20000;
+let RESULT_TIME = 2500;
 let feedbackMsg = "";
 let pinnedPhotos = [];
 
@@ -49,16 +48,23 @@ let pinchMissCount = 0;
 let prevX = null;
 let prevY = null;
 
+// --- 멀티플레이(p5.party + PeerJS) 변수 ---
 let shared, guests, me;
+let peer;
+let remoteVideos = {}; // { peerId: HTMLVideoElement }
+let calledPeers = {};
 
 function preload() {
   partyConnect("wss://demoserver.p5party.org", "yajak_5room");
   shared = partyLoadShared("shared", {
     sessionState: "lobby",
-    customMsg: "오늘 밤샘 파이팅!!",
+    customMsg: "오늘 밤샘 파이팅!! 조는 사람 바로 박제함 👀",
     pinnedPhotos: [],
   });
-  me = partyLoadMyShared({ name: "이름" });
+  me = partyLoadMyShared({
+    peerId: "",
+    name: "동기",
+  });
   guests = partyLoadGuestShareds();
 }
 
@@ -68,6 +74,9 @@ async function setup() {
   video = createCapture(VIDEO, { flipped: true });
   video.size(640, 480);
   video.hide();
+
+  // PeerJS 초기화 (실시간 웹캠 주고받기)
+  initPeer();
 
   handPose = await ml5.handPose({ flipped: true });
   handPose.detectStart(video, gotHands);
@@ -95,12 +104,64 @@ async function setup() {
   updateLayout();
   updateButtonVisibility();
 
-  // 창이 다른 작업 앱 뒤에 가려져 있어도 미션 타이머가 멈추지 않게 체크
+  // 백그라운드 미션 타이머 + 새 친구 접속 시 영상 연결 체크
   setInterval(() => {
     if (sessionState === "active") {
       updateMissionState();
     }
-  }, 500);
+    connectToNewGuests();
+  }, 1000);
+}
+
+// --- PeerJS 실시간 영상 연결 ---
+function initPeer() {
+  peer = new Peer();
+
+  peer.on("open", (id) => {
+    me.peerId = id;
+  });
+
+  // 다른 친구가 나에게 전화를 걸었을 때 내 영상 보내고 상대 영상 받기
+  peer.on("call", (call) => {
+    if (video && video.elt && video.elt.srcObject) {
+      call.answer(video.elt.srcObject);
+      call.on("stream", (remoteStream) => {
+        addRemoteVideo(call.peer, remoteStream);
+      });
+    }
+  });
+}
+
+function connectToNewGuests() {
+  if (!peer || !me || !me.peerId || !guests) return;
+  if (!video || !video.elt || !video.elt.srcObject) return;
+
+  for (let g of guests) {
+    if (
+      g.peerId &&
+      g.peerId !== me.peerId &&
+      !remoteVideos[g.peerId] &&
+      !calledPeers[g.peerId]
+    ) {
+      calledPeers[g.peerId] = true;
+      let call = peer.call(g.peerId, video.elt.srcObject);
+      if (call) {
+        call.on("stream", (remoteStream) => {
+          addRemoteVideo(g.peerId, remoteStream);
+        });
+      }
+    }
+  }
+}
+
+function addRemoteVideo(peerId, stream) {
+  if (remoteVideos[peerId]) return;
+  let vid = document.createElement("video");
+  vid.srcObject = stream;
+  vid.muted = true; // 브라우저 자동재생 차단 방지
+  vid.playsInline = true;
+  vid.play().catch(() => {});
+  remoteVideos[peerId] = vid;
 }
 
 // --- 사운드 잠금 해제 및 효과음 생성 ---
@@ -118,19 +179,15 @@ function playSound(type) {
   let now = audioCtx.currentTime;
 
   if (type === "warn") {
-    // 1. 예고음 (작고 부드러운 "똑" 소리)
     playTone(660, now, 0.09, 0.12, "triangle");
   } else if (type === "mission") {
-    // 2. 미션 시작음 (경쾌한 학교 종소리 딩-동-댕)
     playTone(523.25, now, 0.25, 0.2, "sine");
     playTone(659.25, now + 0.14, 0.25, 0.2, "sine");
     playTone(783.99, now + 0.28, 0.4, 0.22, "sine");
   } else if (type === "success") {
-    // 3. 성공음 (밝은 2음 효과음)
     playTone(659.25, now, 0.18, 0.18, "sine");
     playTone(880.0, now + 0.1, 0.3, 0.2, "sine");
   } else if (type === "fail") {
-    // 4. 미션 실패음 (1박 2일 스타일 8비트 전자음)
     playTone(392.0, now + 0.0, 0.12, 0.16, "square");
     playTone(523.25, now + 0.14, 0.28, 0.18, "square");
     playTone(493.88, now + 0.48, 0.12, 0.16, "square");
@@ -168,7 +225,6 @@ function playTone(freq, startTime, duration, volume, waveType) {
   osc.stop(startTime + duration);
 }
 
-// 맥북 우측 상단 데스크톱 알림 띄우기
 function sendMissionNotification() {
   if ("Notification" in window && Notification.permission === "granted") {
     let noti = new Notification("⚡ 돌발 야작 미션!", {
@@ -233,12 +289,15 @@ function updateButtonVisibility() {
 }
 
 function startSession() {
-  // 사운드 및 데스크톱 알림 권한 요청
   unlockAudio();
   if ("Notification" in window && Notification.permission === "default") {
     Notification.requestPermission();
   }
+  if (shared) shared.sessionState = "active";
+  applyStartSession();
+}
 
+function applyStartSession() {
   sessionState = "active";
   sessionStartTime = millis();
   successCount = 0;
@@ -258,6 +317,11 @@ function startSession() {
 }
 
 function endSession() {
+  if (shared) shared.sessionState = "ended";
+  applyEndSession();
+}
+
+function applyEndSession() {
   sessionState = "ended";
   let totalSec = floor((millis() - sessionStartTime) / 1000);
   let mins = floor(totalSec / 60);
@@ -269,10 +333,24 @@ function endSession() {
 }
 
 function goToLobby() {
+  if (shared) shared.sessionState = "lobby";
+  applyGoToLobby();
+}
+
+function applyGoToLobby() {
   sessionState = "lobby";
   pinnedPhotos = [];
   resetStroke();
   updateButtonVisibility();
+}
+
+function syncSharedState() {
+  if (!shared || !shared.sessionState) return;
+  if (shared.sessionState !== sessionState) {
+    if (shared.sessionState === "active") applyStartSession();
+    else if (shared.sessionState === "ended") applyEndSession();
+    else if (shared.sessionState === "lobby") applyGoToLobby();
+  }
 }
 
 function windowResized() {
@@ -296,6 +374,8 @@ function gotHands(results) {
 }
 
 function draw() {
+  syncSharedState();
+
   background(30, 52, 40);
   drawChalkboardFrame();
 
@@ -330,11 +410,12 @@ function drawLobbyScreen() {
   textStyle(BOLD);
   text("🌙 야작 대기실", cx + cw / 2, cy + ch / 2 - 70);
 
+  let connectedCount = guests ? guests.length : 1;
   fill(255, 255, 255, 210);
   textSize(16);
   textStyle(NORMAL);
   text(
-    "동기들이 모이면 아래 버튼을 눌러 야작 세션을 시작하세요!",
+    `현재 접속 인원: ${connectedCount}명 — 준비가 되면 야작을 시작하세요!`,
     cx + cw / 2,
     cy + ch / 2 - 15,
   );
@@ -365,7 +446,6 @@ function drawEndedScreen() {
 function updateMissionState() {
   let elapsed = millis() - stateStartTime;
 
-  // 미션 시작 2.5초 전 예고음 재생
   if (
     missionState === "waiting" &&
     !warnPlayed &&
@@ -708,19 +788,58 @@ function drawFriendCorners(isLobby) {
     { x: width - fw - pad, y: height - fh - pad },
   ];
 
+  // 나를 제외한 접속한 친구 목록
+  let otherGuests = [];
+  if (guests && me) {
+    otherGuests = guests.filter((g) => g.peerId && g.peerId !== me.peerId);
+  }
+
   for (let i = 0; i < 4; i++) {
     let pos = positions[i];
+    let guest = otherGuests[i];
+    let vid = guest ? remoteVideos[guest.peerId] : null;
+
     fill(20, 35, 28);
     stroke(255, 255, 255, 90);
     strokeWeight(1.5);
     rect(pos.x, pos.y, fw, fh, 8);
 
-    noStroke();
-    fill(255, 255, 255, 180);
-    textSize(15);
-    textAlign(CENTER, CENTER);
-    let labelText = isLobby ? `${friends[i]} (대기 중)` : friends[i];
-    text(labelText, pos.x + fw / 2, pos.y + fh / 2);
+    if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+      // 친구 실시간 캠 영상 그리기 (비율 유지 cover + 거울 반전)
+      push();
+      drawingContext.save();
+      drawingContext.beginPath();
+      drawingContext.rect(pos.x, pos.y, fw, fh);
+      drawingContext.clip();
+
+      let s = max(fw / vid.videoWidth, fh / vid.videoHeight);
+      let dw = vid.videoWidth * s;
+      let dh = vid.videoHeight * s;
+      let ox = pos.x + (fw - dw) / 2;
+      let oy = pos.y + (fh - dh) / 2;
+
+      drawingContext.translate(ox + dw, oy);
+      drawingContext.scale(-1, 1);
+      drawingContext.drawImage(vid, 0, 0, dw, dh);
+      drawingContext.restore();
+      pop();
+
+      // 영상 아래쪽 이름 라벨
+      noStroke();
+      fill(0, 0, 0, 150);
+      rect(pos.x, pos.y + fh - 26, fw, 26, 0, 0, 8, 8);
+      fill(255);
+      textSize(13);
+      textAlign(CENTER, CENTER);
+      text(friends[i], pos.x + fw / 2, pos.y + fh - 13);
+    } else {
+      noStroke();
+      fill(255, 255, 255, 180);
+      textSize(15);
+      textAlign(CENTER, CENTER);
+      let labelText = isLobby ? `${friends[i]} (대기 중)` : friends[i];
+      text(labelText, pos.x + fw / 2, pos.y + fh / 2);
+    }
   }
 }
 
@@ -798,12 +917,10 @@ function drawMovingMessage() {
         angle = -HALF_PI;
       }
 
-      // 하단만 오른쪽->왼쪽으로 이동하므로 꼬리 방향(tailSign) 반전
       let tailSign = e.type === "bottom" ? 1 : -1;
       let textOffsetX = -tailSign * (btnW / 2 + 6);
       let btnOffsetX = tailSign * (boxW / 2 - btnW / 2 - 12);
 
-      // 클릭 판정을 위해 꼬리 버튼의 실제 화면 좌표 저장
       let screenBtnX = mx + cos(angle) * btnOffsetX;
       let screenBtnY = my + sin(angle) * btnOffsetX;
       let isVisible =
@@ -822,14 +939,12 @@ function drawMovingMessage() {
       translate(mx, my);
       rotate(angle);
 
-      // 메시지 전체 박스
       rectMode(CENTER);
       fill(15, 25, 20, 235);
       stroke(255, 230, 130);
       strokeWeight(2);
       rect(0, 0, boxW, boxH, 10);
 
-      // 메시지 텍스트
       noStroke();
       fill(255, 235, 140);
       textAlign(CENTER, CENTER);
@@ -837,7 +952,6 @@ function drawMovingMessage() {
       textStyle(BOLD);
       text(customMsg, textOffsetX, 1);
 
-      // 꼬리 임시 버튼 ("⚡ 미션")
       fill(215, 55, 60);
       stroke(255);
       strokeWeight(1.5);
@@ -854,95 +968,6 @@ function drawMovingMessage() {
   }
   textStyle(NORMAL);
 }
-
-let fw = width * 0.17;
-let fh = height * 0.2;
-let pad = 28;
-
-let cx1 = pad + fw / 2;
-let cy1 = pad + fh / 2;
-let cx2 = width - pad - fw / 2;
-let cy2 = height - pad - fh / 2;
-
-let topLen = cx2 - cx1;
-let sideLen = cy2 - cy1;
-let totalLen = topLen * 2 + sideLen * 2;
-
-msgDist = (msgDist + 2.2) % totalLen;
-
-textSize(22);
-textStyle(BOLD);
-let boxW = textWidth(customMsg) + 36;
-let boxH = 44;
-
-let edges = [
-  { start: 0, len: topLen, type: "top" },
-  { start: topLen, len: sideLen, type: "right" },
-  { start: topLen + sideLen, len: topLen, type: "bottom" },
-  { start: topLen * 2 + sideLen, len: sideLen, type: "left" },
-];
-
-for (let e of edges) {
-  let candidates = [
-    msgDist - e.start,
-    msgDist - e.start + totalLen,
-    msgDist - e.start - totalLen,
-  ];
-
-  for (let localD of candidates) {
-    if (localD < -boxW / 2 || localD > e.len + boxW / 2) continue;
-
-    push();
-    drawingContext.save();
-    drawingContext.beginPath();
-
-    if (e.type === "top" || e.type === "bottom") {
-      let yPos = e.type === "top" ? cy1 : cy2;
-      drawingContext.rect(cx1, yPos - 40, topLen, 80);
-    } else {
-      let xPos = e.type === "right" ? cx2 : cx1;
-      drawingContext.rect(xPos - 40, cy1, 80, sideLen);
-    }
-    drawingContext.clip();
-
-    let mx, my, angle;
-    if (e.type === "top") {
-      mx = cx1 + localD;
-      my = cy1;
-      angle = 0;
-    } else if (e.type === "right") {
-      mx = cx2;
-      my = cy1 + localD;
-      angle = HALF_PI;
-    } else if (e.type === "bottom") {
-      mx = cx2 - localD;
-      my = cy2;
-      angle = 0;
-    } else {
-      mx = cx1;
-      my = cy2 - localD;
-      angle = -HALF_PI;
-    }
-
-    translate(mx, my);
-    rotate(angle);
-
-    rectMode(CENTER);
-    fill(15, 25, 20, 235);
-    stroke(255, 230, 130);
-    strokeWeight(2);
-    rect(0, 0, boxW, boxH, 10);
-
-    noStroke();
-    fill(255, 235, 140);
-    textAlign(CENTER, CENTER);
-    text(customMsg, 0, 1);
-
-    drawingContext.restore();
-    pop();
-  }
-}
-textStyle(NORMAL);
 
 function recognizeShape(pts) {
   if (pts.length < 8) return "너무 짧음";
@@ -1006,11 +1031,11 @@ function recognizeShape(pts) {
 }
 
 function mousePressed() {
+  unlockAudio();
   if (sessionState !== "active") return;
 
   for (let b of tailBtns) {
     if (dist(mouseX, mouseY, b.x, b.y) <= b.r) {
-      // 나중에 친구에게 돌발 미션을 날리는 함수로 연결할 자리
       tempNotice = "⚡ 친구에게 돌발 미션 발송! (임시 버튼 작동 확인)";
       tempNoticeTimer = millis();
       break;
