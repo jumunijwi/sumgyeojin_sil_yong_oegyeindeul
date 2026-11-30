@@ -39,7 +39,7 @@ let WAIT_TIME = 6000;
 let MISSION_TIME = 20000;
 let RESULT_TIME = 2500;
 let feedbackMsg = "";
-let pinnedImageCache = {}; // 공유받은 박제 이미지 캐시
+let pinnedImageCache = {};
 
 // --- 손가락 핀치 & 마우스 그리기 상태 변수 ---
 let path = [];
@@ -51,7 +51,7 @@ let prevY = null;
 // --- 멀티플레이(p5.party + PeerJS) 변수 ---
 let shared, guests, me;
 let peer;
-let remoteVideos = {}; // { peerId: HTMLVideoElement }
+let remoteVideos = {};
 let calledPeers = {};
 
 function preload() {
@@ -68,7 +68,7 @@ function preload() {
   guests = partyLoadGuestShareds();
 }
 
-async function setup() {
+function setup() {
   createCanvas(windowWidth, windowHeight);
 
   video = createCapture(VIDEO, { flipped: true });
@@ -76,13 +76,7 @@ async function setup() {
   video.hide();
 
   initPeer();
-
-  try {
-    handPose = await ml5.handPose({ flipped: true });
-    handPose.detectStart(video, gotHands);
-  } catch (err) {
-    console.log("handPose 로드 에러:", err);
-  }
+  startHandPoseWhenReady();
 
   toggleBtn = createButton("칠판으로 전환");
   toggleBtn.mousePressed(toggleMode);
@@ -114,6 +108,27 @@ async function setup() {
     }
     connectToNewGuests();
   }, 1000);
+}
+
+async function startHandPoseWhenReady() {
+  try {
+    handPose = await ml5.handPose({ flipped: true });
+
+    // 웹캠 첫 프레임이 실제로 들어올 때까지 대기
+    while (
+      !video ||
+      !video.elt ||
+      video.elt.readyState < 2 ||
+      video.elt.videoWidth === 0
+    ) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    handPose.detectStart(video, gotHands);
+    console.log("handPose 시작 완료!");
+  } catch (err) {
+    console.log("handPose 로드 에러:", err);
+  }
 }
 
 // --- PeerJS 실시간 영상 연결 ---
