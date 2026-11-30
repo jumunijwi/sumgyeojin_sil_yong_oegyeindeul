@@ -112,7 +112,7 @@ function setup() {
 
 async function startHandPoseWhenReady() {
   try {
-    handPose = await ml5.handPose({ flipped: true, runtime: "tfjs" });
+    handPose = await ml5.handPose({ runtime: "tfjs" });
     if (handPose.ready) await handPose.ready;
 
     // 웹캠 첫 프레임이 실제로 들어올 때까지 대기
