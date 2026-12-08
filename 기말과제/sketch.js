@@ -819,9 +819,8 @@ function handleFingerGunAim() {
       if (isFingerGun(h)) {
         detectedGun = true;
         let tip = h.keypoints[8];
-        let flippedX = video.width - tip.x;
         rawTargetX = map(
-          tip.x,
+          video.width - tip.x,
           video.width * 0.15,
           video.width * 0.85,
           0,
