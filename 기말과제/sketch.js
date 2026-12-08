@@ -820,7 +820,7 @@ function handleFingerGunAim() {
         detectedGun = true;
         let tip = h.keypoints[8];
         rawTargetX = map(
-          video.width - tip.x,
+          tip.x,
           video.width * 0.15,
           video.width * 0.85,
           0,
@@ -1561,7 +1561,7 @@ function handleFingerChalk(offsetX, offsetY, scaleRatio) {
     let thumbTip = hands[0].keypoints[4];
     if (!indexTip || !thumbTip) return;
 
-    let x = offsetX + (video.width - indexTip.x) * scaleRatio;
+    let x = offsetX + indexTip.x * scaleRatio;
     let y = offsetY + indexTip.y * scaleRatio;
 
     let pinchDist = dist(indexTip.x, indexTip.y, thumbTip.x, thumbTip.y);
