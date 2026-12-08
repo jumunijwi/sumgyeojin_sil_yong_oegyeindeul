@@ -336,7 +336,14 @@ async function startHandPoseWhenReady() {
 
 // --- PeerJS 실시간 영상 연결 ---
 function initPeer() {
-  peer = new Peer();
+  peer = new Peer({
+    config: {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+      ],
+    },
+  });
 
   peer.on("open", (id) => {
     me.peerId = id;
@@ -344,12 +351,19 @@ function initPeer() {
   });
 
   peer.on("call", (call) => {
-    if (video && video.elt && video.elt.srcObject) {
-      call.answer(video.elt.srcObject);
-      call.on("stream", (remoteStream) => {
-        addRemoteVideo(call.peer, remoteStream);
-      });
-    }
+    const answerWhenReady = (tries = 0) => {
+      if (video && video.elt && video.elt.srcObject) {
+        call.answer(video.elt.srcObject);
+        call.on("stream", (remoteStream) => {
+          addRemoteVideo(call.peer, remoteStream);
+        });
+        call.on("close", () => removeRemoteVideo(call.peer));
+        call.on("error", () => removeRemoteVideo(call.peer));
+      } else if (tries < 25) {
+        setTimeout(() => answerWhenReady(tries + 1), 200);
+      }
+    };
+    answerWhenReady();
   });
 }
 
@@ -357,32 +371,74 @@ function connectToNewGuests() {
   if (!peer || !me || !me.peerId || !guests) return;
   if (!video || !video.elt || !video.elt.srcObject) return;
 
+  let activeIds = new Set(guests.map((g) => g.peerId).filter(Boolean));
+  for (let pid in remoteVideos) {
+    if (!activeIds.has(pid)) {
+      removeRemoteVideo(pid);
+    }
+  }
+
+  let now = millis();
   for (let g of guests) {
-    if (
-      g.peerId &&
-      g.peerId !== me.peerId &&
-      !remoteVideos[g.peerId] &&
-      !calledPeers[g.peerId]
-    ) {
-      calledPeers[g.peerId] = true;
-      let call = peer.call(g.peerId, video.elt.srcObject);
-      if (call) {
-        call.on("stream", (remoteStream) => {
-          addRemoteVideo(g.peerId, remoteStream);
-        });
+    if (!g.peerId || g.peerId === me.peerId || remoteVideos[g.peerId]) {
+      continue;
+    }
+
+    // 한쪽(peerId가 더 작은 쪽)만 전화를 걸어 동시 충돌 방지
+    if (me.peerId < g.peerId) {
+      let lastTry = calledPeers[g.peerId] || 0;
+      if (now - lastTry > 7000) {
+        calledPeers[g.peerId] = now;
+        let call = peer.call(g.peerId, video.elt.srcObject);
+        if (call) {
+          call.on("stream", (remoteStream) => {
+            addRemoteVideo(g.peerId, remoteStream);
+          });
+          call.on("close", () => removeRemoteVideo(g.peerId));
+          call.on("error", () => {
+            delete calledPeers[g.peerId];
+          });
+        }
       }
     }
   }
 }
 
 function addRemoteVideo(peerId, stream) {
-  if (remoteVideos[peerId]) return;
+  if (remoteVideos[peerId]) {
+    if (remoteVideos[peerId].srcObject !== stream) {
+      remoteVideos[peerId].srcObject = stream;
+    }
+    return;
+  }
   let vid = document.createElement("video");
   vid.srcObject = stream;
   vid.muted = true;
   vid.playsInline = true;
+  vid.autoplay = true;
+
+  // DOM에 붙여야 크롬이 프레임 드랍(버벅거림)을 일으키지 않음
+  vid.style.position = "fixed";
+  vid.style.top = "0";
+  vid.style.left = "0";
+  vid.style.width = "2px";
+  vid.style.height = "2px";
+  vid.style.opacity = "0.001";
+  vid.style.pointerEvents = "none";
+  document.body.appendChild(vid);
+
   vid.play().catch(() => {});
   remoteVideos[peerId] = vid;
+}
+
+function removeRemoteVideo(peerId) {
+  if (remoteVideos[peerId]) {
+    if (remoteVideos[peerId].parentNode) {
+      remoteVideos[peerId].parentNode.removeChild(remoteVideos[peerId]);
+    }
+    delete remoteVideos[peerId];
+  }
+  delete calledPeers[peerId];
 }
 
 // --- 사운드 잠금 해제 및 효과음 생성 ---
